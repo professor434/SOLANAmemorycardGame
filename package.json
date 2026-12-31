@@ -10,7 +10,7 @@
     "build": "vite build",
     "lint": "eslint --quiet ./src",
     "preview": "vite preview",
-    "test": "echo \"No tests configured\""
+    "test": "node --test"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.0",

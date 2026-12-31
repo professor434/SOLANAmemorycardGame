@@ -3,6 +3,8 @@ import cors from 'cors';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { DatabaseSync } from 'node:sqlite';
+import { tournamentRouter } from './server/tournaments.js';
 
 // ES Module __dirname equivalent
 const __filename = fileURLToPath(import.meta.url);
@@ -17,7 +19,20 @@ const FEE_WALLET = "7ZZLAAdhz1GqL7Ug3CF4pGbUZ3tMLamQ2WrNNYAXkbdw";
 let purchases = [];
 let claims = [];
 
-// Parse JSON bodies
+const production = process.env.NODE_ENV === 'production';
+const tournamentOrigin = process.env.TOURNAMENT_ORIGIN || 'http://localhost:5173';
+const tournamentDb = process.env.TOURNAMENT_DB || path.join(__dirname, '.tournament-data', 'memory.sqlite');
+if (production && (!process.env.TOURNAMENT_DB || !path.isAbsolute(tournamentDb) || !tournamentOrigin.startsWith('https://'))) {
+  throw new Error('Production tournaments require an absolute TOURNAMENT_DB path and HTTPS TOURNAMENT_ORIGIN.');
+}
+await fs.mkdir(path.dirname(tournamentDb), { recursive: true, mode: 0o700 });
+app.use('/api/tournaments', tournamentRouter({
+  db: new DatabaseSync(tournamentDb),
+  origin: tournamentOrigin,
+  organizers: (process.env.TOURNAMENT_ORGANIZERS ?? '').split(',').map((wallet) => wallet.trim()).filter(Boolean),
+}));
+
+// Parse JSON bodies for the existing API
 app.use(express.json());
 
 // Enable CORS for frontend requests
@@ -207,6 +222,13 @@ app.get('/export', (req, res) => {
   
   res.send(csv);
 });
+
+if (production) {
+  const dist = path.join(__dirname, 'dist');
+  await fs.access(path.join(dist, 'index.html'));
+  app.use(express.static(dist));
+  app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+}
 
 // Initialize and start the server
 (async () => {

@@ -4,13 +4,18 @@ import path from "path";
 import { viteSourceLocator } from "@metagptx/vite-plugin-source-locator";
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
+export default defineConfig(() => ({
   plugins: [
     viteSourceLocator({
       prefix: "mgx",
     }),
     react(),
   ],
+  server: {
+    proxy: {
+      '/api/tournaments': `http://127.0.0.1:${process.env.PORT || 3001}`,
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

@@ -1,7 +1,7 @@
 // src/pages/Index.tsx
 import React, { useState, useEffect, useRef } from 'react';
-import { useWallet, useConnection } from '@solana/wallet-adapter-react';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useWallet } from '@solana/wallet-adapter-react';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -13,17 +13,10 @@ import { Spinner } from '@/components/ui/spinner';
 import WalletButton from '@/components/WalletButton';
 import Leaderboard from '@/components/Leaderboard';
 import { LeaderboardManager } from '@/lib/leaderboard';
-import { TournamentManager } from '@/lib/tournament';
+import { BACKGROUND_URL, CARD_BACK_URL, LOGO_URL, MemoryCardTile, cardFaceUrl } from '@/components/MemoryCardTile';
+import { DIFFICULTIES, memoryScore } from '../../shared/memory-rules.js';
 import { formatTime, shuffleArray } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/use-mobile';
-
-// Helper για assets (GitHub Pages / Vite BASE_URL)
-const withBasePath = (path: string) => {
-  const base = import.meta.env.BASE_URL || '/';
-  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
-  const normalizedPath = path.startsWith('/') ? path.slice(1) : path;
-  return `${normalizedBase}${normalizedPath}`;
-};
 
 // Network badge για Vite envs
 const NetworkBadge: React.FC = () => {
@@ -50,35 +43,8 @@ interface MemoryCard {
   isMatched: boolean;
 }
 
-const DIFFICULTY_SETTINGS = {
-  easy: { cardPairs: 6, timeLimit: 120 },
-  medium: { cardPairs: 8, timeLimit: 180 },
-  hard: { cardPairs: 12, timeLimit: 240 },
-} as const;
-
-const CARD_DIMENSIONS: Record<'easy' | 'medium' | 'hard', { width: number; height: number }> = {
-  easy: { width: 148, height: 196 },
-  medium: { width: 132, height: 178 },
-  hard: { width: 112, height: 152 },
-};
-
-const CARD_SETS: Record<'set1' | 'set2', string[]> = {
-  set1: Array.from({ length: 8 }, (_, i) =>
-    withBasePath(`assets/images/cards/set1_${i + 1}.png`)
-  ),
-  set2: Array.from({ length: 8 }, (_, i) =>
-    withBasePath(`assets/images/cards/set2_${i + 1}.png`)
-  ),
-};
-
-const CARD_BACK_URL = withBasePath('assets/images/cards/card-back.png');
-const BACKGROUND_URL = withBasePath('assets/images/background.png');
-const LOGO_URL = withBasePath('assets/images/logo.png');
-
 export default function MemoryGame() {
-  const { connection } = useConnection();
-  const wallet = useWallet();
-  const { publicKey, connected } = wallet;
+  const { publicKey, connected } = useWallet();
   const isMobile = useIsMobile();
 
   // Game state
@@ -95,9 +61,6 @@ export default function MemoryGame() {
   const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
   const [cardSet, setCardSet] = useState<'set1' | 'set2'>('set1');
   const [isLoading, setIsLoading] = useState(false);
-  const [isTournamentMode, setIsTournamentMode] = useState(false);
-  const [selectedTournament, setSelectedTournament] = useState<string | null>(null);
-  const [activeTournaments, setActiveTournaments] = useState<any[]>([]);
   const [gameResultDialogOpen, setGameResultDialogOpen] = useState(false);
   const [leaderboardRefreshTrigger, setLeaderboardRefreshTrigger] = useState(0);
 
@@ -106,36 +69,13 @@ export default function MemoryGame() {
   const gameOverRef = useRef<boolean>(false);
 
   useEffect(() => {
-    TournamentManager.initializeTournaments();
-    loadActiveTournaments();
-
     return () => {
       if (timer.current) clearInterval(timer.current);
       if (flipTimeout.current) clearTimeout(flipTimeout.current);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadActiveTournaments = (autoSelect = false) => {
-    const tournaments = TournamentManager.getActiveTournaments();
-    setActiveTournaments(tournaments);
-
-    if (autoSelect && tournaments.length > 0) {
-      setSelectedTournament(tournaments[0].id);
-      setDifficulty(tournaments[0].difficulty as 'easy' | 'medium' | 'hard');
-    }
-  };
-
-  const calculateScore = (time: number, moveCount: number) => {
-    const config = DIFFICULTY_SETTINGS[difficulty];
-    const baseScore = config.cardPairs * 100;
-    const timeBonus = Math.max(0, config.timeLimit - time) * 10;
-    const moveBonus = Math.max(0, config.cardPairs * 3 - moveCount) * 50;
-
-    return baseScore + timeBonus + moveBonus;
-  };
-
-  const endGame = (won: boolean, finalTimeOverride?: number) => {
+  const endGame = (won: boolean, completionTime: number, moveCount: number) => {
     if (gameOverRef.current) {
       return;
     }
@@ -147,9 +87,7 @@ export default function MemoryGame() {
       timer.current = null;
     }
 
-    const completionTime =
-      typeof finalTimeOverride === 'number' ? finalTimeOverride : currentTime;
-    const computedScore = calculateScore(completionTime, moves);
+    const computedScore = memoryScore(difficulty, completionTime, moveCount);
 
     setGameActive(false);
     setGameWon(won);
@@ -169,9 +107,8 @@ export default function MemoryGame() {
           publicKey.toString(),
           computedScore,
           difficulty,
-          moves,
-          completionTime,
-          isTournamentMode ? selectedTournament || undefined : undefined
+          moveCount,
+          completionTime
         );
 
         setLeaderboardRefreshTrigger((prev) => prev + 1);
@@ -197,26 +134,8 @@ export default function MemoryGame() {
     setGameOver(false);
     gameOverRef.current = false;
 
-    if (isTournamentMode && selectedTournament) {
-      const entered = await TournamentManager.enterTournament(
-        connection,
-        wallet,
-        selectedTournament
-      );
-      if (!entered) {
-        setIsLoading(false);
-        return;
-      }
-    }
-
-    const config = DIFFICULTY_SETTINGS[difficulty];
-    const imagePool = CARD_SETS[cardSet] ?? CARD_SETS.set1;
-
-    const selectedImages = Array.from(
-      { length: config.cardPairs },
-      (_, i) => imagePool[i % imagePool.length]
-    );
-
+    const config = DIFFICULTIES[difficulty];
+    const selectedImages = Array.from({ length: config.cardPairs }, (_, index) => cardFaceUrl(index + 1, cardSet));
     let cardData: MemoryCard[] = [];
     selectedImages.forEach((image, index) => {
       const card1: MemoryCard = {
@@ -252,7 +171,7 @@ export default function MemoryGame() {
             timer.current = null;
           }
           // κλείνουμε το παιχνίδι ως lose στο time limit
-          setTimeout(() => endGame(false, config.timeLimit), 0);
+          setTimeout(() => endGame(false, config.timeLimit, 0), 0);
           return config.timeLimit;
         }
         return newTime;
@@ -291,7 +210,7 @@ export default function MemoryGame() {
       flipTimeout.current = setTimeout(() => {
         setFirstCard(null);
         setSecondCard(null);
-        if (updatedCards.every((card) => card.isMatched)) endGame(true);
+        if (updatedCards.every((card) => card.isMatched)) endGame(true, currentTime, moves + 1);
       }, 500);
 
       setCards(updatedCards);
@@ -310,91 +229,6 @@ export default function MemoryGame() {
         setSecondCard(null);
       }, 1000);
     }
-  };
-
-  const toggleTournamentMode = (enabled: boolean) => {
-    setIsTournamentMode(enabled);
-
-    if (enabled) {
-      loadActiveTournaments(true);
-    } else {
-      setSelectedTournament(null);
-    }
-  };
-
-  const renderCard = (card: MemoryCard, index: number) => {
-    const isRevealed = card.isFlipped || card.isMatched;
-    const { width, height } =
-      CARD_DIMENSIONS[difficulty] ?? CARD_DIMENSIONS.medium;
-
-    return (
-      <button
-        key={card.id}
-        type="button"
-        onClick={() => handleCardClick(index)}
-        disabled={!gameActive || card.isMatched || gameOver}
-        aria-pressed={isRevealed}
-        className={`relative rounded-2xl border transition-shadow duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
-          card.isMatched
-            ? 'border-emerald-400 shadow-lg shadow-emerald-500/40'
-            : 'border-indigo-400/70 shadow shadow-indigo-500/20 hover:shadow-indigo-500/40'
-        } ${
-          !gameActive || gameOver
-            ? 'cursor-not-allowed opacity-70'
-            : 'cursor-pointer'
-        }`}
-        style={{ width, height }}
-      >
-        <div className="absolute inset-0" style={{ perspective: '1000px' }}>
-          <div
-            className="absolute inset-0 transition-transform duration-500"
-            style={{
-              transformStyle: 'preserve-3d',
-              transform: isRevealed ? 'rotateY(180deg)' : 'rotateY(0deg)',
-            }}
-          >
-            {/* BACK */}
-            <div
-              className="absolute inset-0 flex items-center justify-center rounded-2xl border-2"
-              style={{
-                backfaceVisibility: 'hidden',
-                background: 'linear-gradient(180deg,#8b5cf6,#5b21b6)',
-              }}
-            >
-              <img
-                src={CARD_BACK_URL}
-                alt="Card back"
-                className="h-3/4 w-3/4 object-contain opacity-95"
-                draggable={false}
-              />
-            </div>
-
-            {/* FRONT */}
-            <div
-              className="absolute inset-0 flex items-center justify-center rounded-2xl border-2 bg-slate-950"
-              style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}
-            >
-              <img
-                src={card.imageUrl}
-                alt="Card front"
-                className="h-3/4 w-3/4 object-contain"
-                draggable={false}
-                onError={(event) => {
-                  (event.currentTarget as HTMLImageElement).src = CARD_BACK_URL;
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {card.isMatched && (
-          <span
-            className="pointer-events-none absolute inset-1 rounded-2xl border-4 border-emerald-300/80 animate-pulse"
-            aria-hidden="true"
-          />
-        )}
-      </button>
-    );
   };
 
   const getGridColumns = () => {
@@ -450,16 +284,8 @@ export default function MemoryGame() {
             >
               {difficulty.charAt(0).toUpperCase() + difficulty.slice(1)}
             </Badge>
-            {isTournamentMode && (
-              <Badge
-                variant="outline"
-                className="bg-amber-900/20 text-amber-200"
-              >
-                Tournament
-              </Badge>
-            )}
           </div>
-          <WalletButton variant="outline" size="sm" />
+          <WalletButton />
         </div>
       </CardContent>
     </Card>
@@ -473,16 +299,17 @@ export default function MemoryGame() {
       <div className="mx-auto max-w-6xl px-4 py-10">
         {/* Header */}
         <div className="flex flex-col items-center gap-4 text-center">
-          <img src={LOGO_URL} alt="Solana Memory Game Logo" className="h-24" />
+          <img src={LOGO_URL} alt="Memory Game Logo" className="h-24" />
           <div>
             <h1 className="text-3xl font-bold tracking-tight text-foreground md:text-4xl">
-              Solana Memory Game
+              Thronos Memory
             </h1>
-            <p className="text-muted-foreground">
-              Match pairs of cards to win SOL prizes!
-            </p>
+            <p className="text-muted-foreground">Match pairs before time runs out.</p>
           </div>
           <NetworkBadge />
+          <Button asChild className="bg-amber-300 text-slate-950 hover:bg-amber-200">
+            <Link to="/tournaments">Thronos tournaments</Link>
+          </Button>
         </div>
 
         <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-3">
@@ -494,126 +321,61 @@ export default function MemoryGame() {
                   <CardContent className="pt-6">
                     <div className="flex flex-col gap-4">
                       <div className="space-y-2">
-                        <label className="text-sm font-medium">Game Mode</label>
-                        <Tabs
-                          defaultValue={isTournamentMode ? 'tournament' : 'practice'}
-                          className="w-full"
-                          onValueChange={(val) =>
-                            toggleTournamentMode(val === 'tournament')
+                        <label className="text-sm font-medium">
+                          Difficulty
+                        </label>
+                        <Select
+                          value={difficulty}
+                          onValueChange={(value) =>
+                            setDifficulty(
+                              value as 'easy' | 'medium' | 'hard'
+                            )
                           }
                         >
-                          <TabsList className="grid w-full grid-cols-2">
-                            <TabsTrigger value="practice">Practice</TabsTrigger>
-                            <TabsTrigger value="tournament">
-                              Tournament
-                            </TabsTrigger>
-                          </TabsList>
-                        </Tabs>
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="easy">
+                              Easy (6 pairs)
+                            </SelectItem>
+                            <SelectItem value="medium">
+                              Medium (8 pairs)
+                            </SelectItem>
+                            <SelectItem value="hard">
+                              Hard (12 pairs)
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
 
-                      {isTournamentMode ? (
-                        <div className="space-y-2">
-                          <label className="text-sm font-medium">Tournament</label>
-                          {activeTournaments.length > 0 ? (
-                            <Select
-                              value={selectedTournament ?? ''}
-                              onValueChange={(value) => {
-                                setSelectedTournament(value);
-                                const tournament = activeTournaments.find(
-                                  (t) => t.id === value
-                                );
-                                if (tournament) {
-                                  setDifficulty(
-                                    tournament.difficulty as
-                                      | 'easy'
-                                      | 'medium'
-                                      | 'hard'
-                                  );
-                                }
-                              }}
-                            >
-                              <SelectTrigger>
-                                <SelectValue placeholder="Select Tournament" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {activeTournaments.map((tournament) => (
-                                  <SelectItem
-                                    key={tournament.id}
-                                    value={tournament.id}
-                                  >
-                                    {tournament.name}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          ) : (
-                            <div className="rounded bg-muted p-2 text-center text-sm">
-                              No active tournaments available
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <>
-                          <div className="space-y-2">
-                            <label className="text-sm font-medium">
-                              Difficulty
-                            </label>
-                            <Select
-                              value={difficulty}
-                              onValueChange={(value) =>
-                                setDifficulty(
-                                  value as 'easy' | 'medium' | 'hard'
-                                )
-                              }
-                            >
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="easy">
-                                  Easy (6 pairs)
-                                </SelectItem>
-                                <SelectItem value="medium">
-                                  Medium (8 pairs)
-                                </SelectItem>
-                                <SelectItem value="hard">
-                                  Hard (12 pairs)
-                                </SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-
-                          <div className="space-y-2">
-                            <label className="text-sm font-medium">
-                              Card Set
-                            </label>
-                            <Select
-                              value={cardSet}
-                              onValueChange={(value) =>
-                                setCardSet(value as 'set1' | 'set2')
-                              }
-                            >
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="set1">
-                                  Solana Symbols
-                                </SelectItem>
-                                <SelectItem value="set2">
-                                  Crypto Icons
-                                </SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        </>
-                      )}
+                      <div className="space-y-2">
+                        <label className="text-sm font-medium">
+                          Card Set
+                        </label>
+                        <Select
+                          value={cardSet}
+                          onValueChange={(value) =>
+                            setCardSet(value as 'set1' | 'set2')
+                          }
+                        >
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="set1">
+                              Solana Symbols
+                            </SelectItem>
+                            <SelectItem value="set2">
+                              Crypto Icons
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
 
                       <Button
                         onClick={initializeGame}
-                        disabled={
-                          isTournamentMode && (!selectedTournament || !connected)
-                        }
+                        disabled={isLoading}
                         className="mt-2"
                       >
                         {isLoading ? (
@@ -622,11 +384,6 @@ export default function MemoryGame() {
                         Start Game
                       </Button>
 
-                      {isTournamentMode && !connected && (
-                        <p className="text-center text-sm text-amber-500">
-                          Connect wallet to play tournament mode
-                        </p>
-                      )}
                     </div>
                   </CardContent>
                 </Card>
@@ -643,12 +400,21 @@ export default function MemoryGame() {
                 <div
                   className={`grid ${getGridColumns()} place-items-center gap-2 sm:gap-4`}
                 >
-                  {cards.map((card, index) => renderCard(card, index))}
+                  {cards.map((card, index) => (
+                    <MemoryCardTile
+                      key={card.id}
+                      index={index}
+                      image={card.isFlipped || card.isMatched ? card.imageUrl : null}
+                      matched={card.isMatched}
+                      disabled={!gameActive || gameOver || secondCard !== null}
+                      onFlip={() => handleCardClick(index)}
+                    />
+                  ))}
                 </div>
               ) : (
                 <div className="flex h-80 flex-col items-center justify-center text-center">
                   <h3 className="mb-2 text-xl font-semibold">
-                    Welcome to Solana Memory Game!
+                    Welcome to Thronos Memory!
                   </h3>
                   <p className="mb-4 text-muted-foreground">
                     Select your game options and click &apos;Start Game&apos; to
@@ -672,13 +438,6 @@ export default function MemoryGame() {
                   <li>
                     Each difficulty has a time limit: Easy (2 min), Medium (3
                     min), Hard (4 min)
-                  </li>
-                  <li>
-                    Tournament mode requires connecting a Solana wallet and
-                    paying an entry fee
-                  </li>
-                  <li>
-                    Win prizes by ranking high on tournament leaderboards
                   </li>
                 </ul>
               </CardContent>
@@ -729,11 +488,7 @@ export default function MemoryGame() {
                   </div>
                 </div>
 
-                {isTournamentMode && connected ? (
-                  <div className="rounded bg-emerald-900/30 p-2 text-center text-sm text-emerald-300">
-                    Your score has been submitted to the tournament!
-                  </div>
-                ) : !connected ? (
+                {!connected ? (
                   <div className="rounded bg-amber-900/30 p-2 text-center text-sm text-amber-300">
                     Connect your wallet to save your score on the leaderboard!
                   </div>
